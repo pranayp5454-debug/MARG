@@ -1,0 +1,1940 @@
+
+
+Marg · JSX
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import {
+  LayoutDashboard, Map as MapIcon, Package, Activity, Bell, ClipboardList,
+  BarChart3, Settings, ChevronRight, ChevronDown, Search, User, Circle,
+  TriangleAlert, ShieldCheck, Radio, Clock, ArrowRight, X, Check, Truck,
+  Warehouse, MapPin, Waves, Mountain, CloudRain, Route as RouteIcon,
+  Zap, FileText, Camera, Loader2, RotateCcw, Play, Gauge, TrendingUp,
+  TrendingDown, Building2, ShieldAlert, CircleCheck, Info, Signal,
+  ChevronLeft, Filter, Layers, Navigation
+} from "lucide-react";
+import {
+  LineChart, Line, AreaChart, Area, BarChart, Bar, XAxis, YAxis,
+  CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell
+} from "recharts";
+ 
+/* =========================================================================
+   MARG — Mobility, Accessibility & Route Guidance
+   Regional Logistics Intelligence Platform (SIH26002)
+   -------------------------------------------------------------------------
+   This is a frontend-first functional prototype. All environmental,
+   infrastructure, GPS and ML signals below are SIMULATED / MOCK DATA,
+   generated locally to demonstrate product behaviour. Every "service"
+   function is written as a stand-alone module so that it can later be
+   swapped for a real API call (weather providers, GIS services, GPS
+   telemetry, ML inference endpoints) without touching the UI layer.
+   ========================================================================= */
+ 
+/* =============================== DATA LAYER =============================
+   data/routes, data/shipments, data/alerts, data/environmental
+   In production these would be fetched from a backend (Postgres/Supabase
+   + FastAPI) rather than declared as local constants.
+   ========================================================================= */
+ 
+const COLORS = {
+  safe: "#22c55e",
+  warn: "#f59e0b",
+  crit: "#ef4444",
+  route: "#3b82f6",
+  bg: "#0a0e14",
+  panel: "#0d121b",
+  panel2: "#111826",
+  border: "#1b2433",
+  borderLight: "#232e40",
+  text: "#e6eaf0",
+  sub: "#8a96a8",
+};
+ 
+// Simplified schematic geography of Northeast India (not survey-accurate,
+// intended for operational visualization only)
+const NE_STATES = [
+  { id: "assam", name: "Assam", d: "M180,210 L360,190 L430,215 L420,250 L340,270 L230,265 L170,245 Z" },
+  { id: "arunachal", name: "Arunachal Pradesh", d: "M250,60 L520,55 L560,110 L470,150 L360,190 L250,150 L220,100 Z" },
+  { id: "meghalaya", name: "Meghalaya", d: "M170,270 L300,262 L310,300 L220,320 L150,305 Z" },
+  { id: "nagaland", name: "Nagaland", d: "M430,215 L490,205 L500,270 L455,300 L420,255 Z" },
+  { id: "manipur", name: "Manipur", d: "M420,300 L470,300 L480,360 L430,380 L405,340 Z" },
+  { id: "mizoram", name: "Mizoram", d: "M340,340 L400,330 L410,410 L360,430 L330,390 Z" },
+  { id: "tripura", name: "Tripura", d: "M255,320 L305,315 L310,375 L265,385 L250,350 Z" },
+  { id: "sikkim", name: "Sikkim", d: "M60,110 L100,100 L108,140 L75,150 Z" },
+];
+ 
+const CITIES = {
+  guwahati: { name: "Guwahati", x: 260, y: 235 },
+  tawang: { name: "Tawang", x: 300, y: 75 },
+  bomdila: { name: "Bomdila", x: 320, y: 105 },
+  bhalukpong: { name: "Bhalukpong", x: 305, y: 150 },
+  dirang: { name: "Dirang", x: 345, y: 100 },
+  kalaktang: { name: "Kalaktang", x: 275, y: 130 },
+  shillong: { name: "Shillong", x: 225, y: 288 },
+  dimapur: { name: "Dimapur", x: 455, y: 235 },
+  imphal: { name: "Imphal", x: 448, y: 335 },
+  aizawl: { name: "Aizawl", x: 372, y: 378 },
+  agartala: { name: "Agartala", x: 278, y: 350 },
+  siliguri: { name: "Siliguri", x: 70, y: 175 },
+  gangtok: { name: "Gangtok", x: 85, y: 118 },
+  itanagar: { name: "Itanagar", x: 390, y: 155 },
+};
+ 
+// NH-13 corridor: Guwahati -> Bhalukpong -> Kalaktang -> Bomdila -> Tawang
+const NH13_PATH = `M${CITIES.guwahati.x},${CITIES.guwahati.y}
+  C280,210 295,180 ${CITIES.bhalukpong.x},${CITIES.bhalukpong.y}
+  C300,135 285,140 ${CITIES.kalaktang.x},${CITIES.kalaktang.y}
+  C290,115 305,110 ${CITIES.bomdila.x},${CITIES.bomdila.y}
+  C312,90 305,82 ${CITIES.tawang.x},${CITIES.tawang.y}`;
+ 
+// Alternate Corridor B: Guwahati -> Bhalukpong -> Dirang -> Tawang (bypasses
+// the Kalaktang / Bomdila slope-risk zone)
+const ALT_B_PATH = `M${CITIES.guwahati.x},${CITIES.guwahati.y}
+  C280,210 295,180 ${CITIES.bhalukpong.x},${CITIES.bhalukpong.y}
+  C320,130 335,120 ${CITIES.dirang.x},${CITIES.dirang.y}
+  C330,85 315,78 ${CITIES.tawang.x},${CITIES.tawang.y}`;
+ 
+const NH10_PATH = `M${CITIES.siliguri.x},${CITIES.siliguri.y} C78,150 82,135 ${CITIES.gangtok.x},${CITIES.gangtok.y}`;
+const NH6_PATH = `M${CITIES.guwahati.x},${CITIES.guwahati.y} C245,255 235,270 ${CITIES.shillong.x},${CITIES.shillong.y}`;
+const GHY_SHL_PATH = NH6_PATH;
+const SIL_GTK_PATH = NH10_PATH;
+ 
+const ROUTES = [
+  {
+    id: "nh13",
+    name: "NH-13",
+    label: "Tawang Corridor",
+    from: "Guwahati",
+    to: "Tawang",
+    path: NH13_PATH,
+    baseRisk: 12,
+    length: "320 km",
+  },
+  {
+    id: "altB",
+    name: "Alternate Corridor B",
+    label: "Bhalukpong \u2013 Dirang \u2013 Tawang",
+    from: "Guwahati",
+    to: "Tawang",
+    path: ALT_B_PATH,
+    baseRisk: 19,
+    length: "336 km",
+  },
+  {
+    id: "nh10",
+    name: "NH-10",
+    label: "Siliguri \u2013 Gangtok",
+    from: "Siliguri",
+    to: "Gangtok",
+    path: NH10_PATH,
+    baseRisk: 22,
+    length: "114 km",
+  },
+  {
+    id: "nh6",
+    name: "NH-6",
+    label: "Guwahati \u2013 Shillong",
+    from: "Guwahati",
+    to: "Shillong",
+    path: NH6_PATH,
+    baseRisk: 15,
+    length: "100 km",
+  },
+];
+ 
+const WAREHOUSES = [
+  { id: "wh1", name: "Guwahati Regional Depot", x: CITIES.guwahati.x - 8, y: CITIES.guwahati.y + 14 },
+  { id: "wh2", name: "Tawang Forward Base", x: CITIES.tawang.x + 8, y: CITIES.tawang.y - 8 },
+  { id: "wh3", name: "Shillong Distribution Hub", x: CITIES.shillong.x, y: CITIES.shillong.y + 12 },
+];
+ 
+const BRIDGES = [
+  { id: "br1", name: "Kameng River Bridge", x: 300, y: 165, status: "operational" },
+  { id: "br2", name: "Umiam Bridge", x: 235, y: 275, status: "restricted" },
+  { id: "br3", name: "Dirang Stream Crossing", x: 335, y: 112, status: "operational" },
+];
+ 
+const CHECKPOINTS = [
+  { id: "cp1", name: "Bhalukpong Checkpoint", x: CITIES.bhalukpong.x + 6, y: CITIES.bhalukpong.y - 6 },
+  { id: "cp2", name: "Bomdila Checkpoint", x: CITIES.bomdila.x + 8, y: CITIES.bomdila.y + 4 },
+];
+ 
+const VEHICLES_BASE = [
+  { id: "v1", type: "Medical Transport", routeId: "nh13", progress: 0.42, shipmentId: "MED-1842" },
+  { id: "v2", type: "Logistics Truck", routeId: "nh6", progress: 0.6, shipmentId: "FOOD-4821" },
+  { id: "v3", type: "Relief Vehicle", routeId: "nh10", progress: 0.3, shipmentId: "RELIEF-1028" },
+  { id: "v4", type: "Fuel Tanker", routeId: "nh13", progress: 0.15, shipmentId: "FUEL-9032" },
+];
+ 
+const SHIPMENTS_BASE = [
+  {
+    id: "MED-1842",
+    cargo: "Emergency Medical Supplies",
+    origin: "Guwahati",
+    destination: "Tawang",
+    routeId: "nh13",
+    eta: "8h 20m",
+    risk: 12,
+    status: "In transit",
+    priority: "Critical",
+  },
+  {
+    id: "MED-1931",
+    cargo: "Vaccine Cold-chain Consignment",
+    origin: "Guwahati",
+    destination: "Dirang",
+    routeId: "nh13",
+    eta: "6h 05m",
+    risk: 34,
+    status: "In transit",
+    priority: "Critical",
+  },
+  {
+    id: "FOOD-4821",
+    cargo: "Food Grain Supplies",
+    origin: "Guwahati",
+    destination: "Shillong",
+    routeId: "nh6",
+    eta: "2h 40m",
+    risk: 15,
+    status: "In transit",
+    priority: "Standard",
+  },
+  {
+    id: "FUEL-9032",
+    cargo: "Fuel Supplies",
+    origin: "Guwahati",
+    destination: "Bomdila",
+    routeId: "nh13",
+    eta: "6h 50m",
+    risk: 28,
+    status: "In transit",
+    priority: "High",
+  },
+  {
+    id: "RELIEF-1028",
+    cargo: "Disaster Relief Kits",
+    origin: "Siliguri",
+    destination: "Gangtok",
+    routeId: "nh10",
+    eta: "3h 10m",
+    risk: 22,
+    status: "In transit",
+    priority: "High",
+  },
+];
+ 
+const ALERTS_BASE = [
+  {
+    id: "AL-2201",
+    severity: "MEDIUM",
+    title: "Bridge weight restriction",
+    location: "Umiam Bridge \u2013 Shillong corridor",
+    time: "14:05 IST",
+    affected: "2 shipments",
+    action: "Advise operators to confirm axle-load compliance before crossing.",
+  },
+  {
+    id: "AL-2202",
+    severity: "HIGH",
+    title: "Heavy rainfall detected",
+    location: "Western Arunachal Pradesh",
+    time: "15:52 IST",
+    affected: "NH-13 corridor",
+    action: "Monitor NH-13 environmental signals for escalation.",
+  },
+];
+ 
+const FIELD_REPORTS_BASE = [
+  {
+    id: "FR-2048",
+    location: "NH-13 / Bomdila Sector",
+    condition: "Road surface deterioration",
+    severity: "HIGH",
+    description:
+      "Water accumulation and visible slope debris near the eastern section.",
+    reportedBy: "Field Officer \u2013 Bomdila Unit",
+    time: "15:38 IST",
+    verified: false,
+  },
+];
+ 
+/* ============================= SERVICE LAYER =============================
+   services/riskEngine, predictionEngine, routeOptimizer, shipmentAnalyzer,
+   fieldReportAnalyzer
+ 
+   Each function below is a pure function operating on the current
+   environmental / operational state. They are intentionally isolated from
+   the UI so that in a production deployment they can be replaced with:
+     - riskEngine        -> real-time GIS + weather ingestion service
+     - predictionEngine   -> trained ML disruption-probability model
+     - routeOptimizer      -> constrained shortest-path / routing engine
+     - shipmentImpactAnalyzer -> live shipment-tracking correlation service
+     - fieldReportAnalyzer -> NLP/vision verification model for field intel
+   ========================================================================= */
+ 
+// services/riskEngine.js
+function riskEngine(env) {
+  // TODO(prod): replace with ingestion from live weather/GIS/slope-sensor APIs
+  const { rainfall, soilMoisture, slope, roadCondition } = env;
+  const composite = rainfall * 0.34 + soilMoisture * 0.27 + slope * 0.27 + (100 - roadCondition) * 0.12;
+  return Math.round(Math.min(99, composite));
+}
+ 
+// services/predictionEngine.js
+function predictionEngine(env, historicalPattern, fieldReportConfidence) {
+  // TODO(prod): replace with trained disruption-probability model (e.g.
+  // gradient-boosted or spatio-temporal neural model over corridor tiles)
+  const contributors = [
+    { label: "Rainfall", value: env.rainfall },
+    { label: "Soil moisture", value: env.soilMoisture },
+    { label: "Slope instability", value: env.slope },
+    { label: "Historical disruption pattern", value: historicalPattern },
+    { label: "Field report", value: fieldReportConfidence },
+  ];
+  const probability = env.rainfall >= 85 ? 84 : riskEngine(env);
+  const confidence = env.rainfall >= 85 ? 91 : Math.max(55, probability - 5);
+  return {
+    probability,
+    confidence,
+    window: "3\u20135 hours",
+    severity: probability >= 70 ? "HIGH" : probability >= 40 ? "MEDIUM" : "LOW",
+    contributors,
+  };
+}
+ 
+// services/routeOptimizer.js
+function routeOptimizer(routes, blockedRouteId) {
+  // TODO(prod): replace with a constrained routing engine that scores
+  // candidate paths against live risk tiles, ETA, and vehicle constraints
+  const candidates = routes.filter((r) => r.id !== blockedRouteId);
+  if (candidates.length === 0) return null;
+  return candidates.reduce((best, r) => (r.baseRisk < best.baseRisk ? r : best), candidates[0]);
+}
+ 
+// services/shipmentImpactAnalyzer.js
+function shipmentImpactAnalyzer(shipments, affectedRouteId) {
+  // TODO(prod): correlate with live GPS shipment telemetry rather than
+  // static assigned-route lookups
+  return shipments.filter((s) => s.routeId === affectedRouteId);
+}
+ 
+// services/fieldReportAnalyzer.js
+function fieldReportAnalyzer(report, env) {
+  // TODO(prod): replace with an NLP/vision model cross-referencing report
+  // text + imagery against live environmental indicators
+  const consistency = Math.min(97, Math.round((env.rainfall + env.soilMoisture + env.slope) / 3) + 8);
+  return {
+    verified: consistency >= 70,
+    confidence: consistency,
+    note: "Field report is consistent with current environmental risk indicators.",
+  };
+}
+ 
+/* =============================== UI HELPERS =============================== */
+ 
+function cls(...xs) {
+  return xs.filter(Boolean).join(" ");
+}
+ 
+function SeverityBadge({ level, size = "sm" }) {
+  const map = {
+    HIGH: { c: COLORS.crit, bg: "rgba(239,68,68,0.12)", label: "HIGH" },
+    CRITICAL: { c: COLORS.crit, bg: "rgba(239,68,68,0.12)", label: "CRITICAL" },
+    MEDIUM: { c: COLORS.warn, bg: "rgba(245,158,11,0.12)", label: "MEDIUM" },
+    LOW: { c: COLORS.safe, bg: "rgba(34,197,94,0.12)", label: "LOW" },
+  };
+  const m = map[level] || map.MEDIUM;
+  return (
+    <span
+      className={cls(
+        "inline-flex items-center gap-1 font-mono font-semibold tracking-wide rounded border",
+        size === "sm" ? "text-[10px] px-1.5 py-0.5" : "text-xs px-2 py-1"
+      )}
+      style={{ color: m.c, background: m.bg, borderColor: m.c + "40" }}
+    >
+      {m.label}
+    </span>
+  );
+}
+ 
+function riskColor(risk) {
+  if (risk >= 60) return COLORS.crit;
+  if (risk >= 30) return COLORS.warn;
+  return COLORS.safe;
+}
+function riskLabel(risk) {
+  if (risk >= 60) return "HIGH";
+  if (risk >= 30) return "MEDIUM";
+  return "LOW";
+}
+function routeStatusColor(status) {
+  if (status === "critical") return COLORS.crit;
+  if (status === "warning") return COLORS.warn;
+  if (status === "recommended") return COLORS.route;
+  return COLORS.safe;
+}
+ 
+function ProgressBar({ value, color }) {
+  return (
+    <div className="h-1.5 w-full rounded-full bg-[#1a2230] overflow-hidden">
+      <div
+        className="h-full rounded-full transition-all duration-700 ease-out"
+        style={{ width: `${value}%`, background: color }}
+      />
+    </div>
+  );
+}
+ 
+function Panel({ children, className }) {
+  return (
+    <div
+      className={cls("rounded-lg border", className)}
+      style={{ background: COLORS.panel, borderColor: COLORS.border }}
+    >
+      {children}
+    </div>
+  );
+}
+ 
+function KpiCard({ label, value, trend, trendUp, icon: Icon, accent }) {
+  return (
+    <Panel className="p-4 flex flex-col gap-3">
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] uppercase tracking-wider text-[#8a96a8]">{label}</span>
+        <Icon size={15} style={{ color: accent }} />
+      </div>
+      <div className="text-3xl font-mono font-semibold text-white">{value}</div>
+      {trend && (
+        <div
+          className={cls(
+            "text-[11px] font-mono flex items-center gap-1",
+            trendUp ? "text-[#f59e0b]" : "text-[#22c55e]"
+          )}
+        >
+          {trendUp ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+          {trend}
+        </div>
+      )}
+    </Panel>
+  );
+}
+ 
+function Toast({ toast }) {
+  if (!toast) return null;
+  return (
+    <div
+      className="fixed bottom-6 right-6 z-[80] flex items-center gap-3 rounded-lg border px-4 py-3 shadow-2xl animate-[fadein_0.2s_ease-out]"
+      style={{ background: "#0f1622", borderColor: COLORS.safe + "50" }}
+    >
+      <CircleCheck size={18} style={{ color: COLORS.safe }} />
+      <span className="text-sm text-white">{toast}</span>
+    </div>
+  );
+}
+ 
+/* ================================ MAP VIEW ================================ */
+ 
+function MapView({
+  routeStates,
+  vehicles,
+  shipments,
+  compact = false,
+  layers,
+  onSelect,
+  selected,
+  animateReroute,
+}) {
+  const viewBox = "0 40 610 400";
+  return (
+    <div className="relative w-full h-full">
+      <svg viewBox={viewBox} className="w-full h-full select-none" style={{ background: "#0b0f17" }}>
+        <defs>
+          <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+            <path d="M24 0H0V24" fill="none" stroke="#141c29" strokeWidth="1" />
+          </pattern>
+        </defs>
+        <rect x="0" y="0" width="610" height="480" fill="url(#grid)" />
+ 
+        {/* States */}
+        {NE_STATES.map((s) => (
+          <path
+            key={s.id}
+            d={s.d}
+            fill="#111926"
+            stroke="#26324a"
+            strokeWidth="1.2"
+            className="hover:fill-[#141f30] transition-colors cursor-pointer"
+            onClick={() => onSelect && onSelect({ type: "region", id: s.id, name: s.name })}
+          />
+        ))}
+        {NE_STATES.map((s) => {
+          const cx = s.id === "assam" ? 300 : s.id === "arunachal" ? 400 : s.id === "meghalaya" ? 225 : s.id === "nagaland" ? 465 : s.id === "manipur" ? 445 : s.id === "mizoram" ? 370 : s.id === "tripura" ? 280 : 82;
+          const cy = s.id === "assam" ? 235 : s.id === "arunachal" ? 105 : s.id === "meghalaya" ? 295 : s.id === "nagaland" ? 250 : s.id === "manipur" ? 340 : s.id === "mizoram" ? 380 : s.id === "tripura" ? 350 : 125;
+          return (
+            <text key={s.id + "-l"} x={cx} y={cy} fontSize="9" fill="#4b5a72" fontFamily="ui-monospace" textAnchor="middle" className="pointer-events-none uppercase tracking-wide">
+              {s.name}
+            </text>
+          );
+        })}
+ 
+        {/* Routes */}
+        {ROUTES.map((r) => {
+          if (layers && layers.roads === false) return null;
+          const rs = routeStates[r.id] || {};
+          const color = routeStatusColor(rs.status || "safe");
+          const isSelected = selected && selected.type === "route" && selected.id === r.id;
+          return (
+            <g key={r.id}>
+              <path
+                d={r.path}
+                fill="none"
+                stroke={color}
+                strokeWidth={isSelected ? 4.5 : 3}
+                strokeLinecap="round"
+                opacity={rs.fading ? 0.15 : 1}
+                className="transition-all duration-700 cursor-pointer"
+                style={{
+                  filter: rs.status === "critical" ? `drop-shadow(0 0 4px ${color}80)` : "none",
+                }}
+                onClick={() => onSelect && onSelect({ type: "route", id: r.id, name: r.name })}
+              />
+              {rs.status === "critical" && !rs.fading && (
+                <path d={r.path} fill="none" stroke={color} strokeWidth="8" opacity="0.25">
+                  <animate attributeName="opacity" values="0.25;0.05;0.25" dur="1.6s" repeatCount="indefinite" />
+                </path>
+              )}
+            </g>
+          );
+        })}
+ 
+        {/* recommended overlay route while comparing */}
+        {routeStates.__previewId && (
+          <path
+            d={ROUTES.find((r) => r.id === routeStates.__previewId)?.path}
+            fill="none"
+            stroke={COLORS.route}
+            strokeWidth="3"
+            strokeDasharray="6 5"
+            opacity="0.9"
+          />
+        )}
+ 
+        {/* Warehouses */}
+        {layers?.warehouses !== false &&
+          WAREHOUSES.map((w) => (
+            <g key={w.id} onClick={() => onSelect && onSelect({ type: "warehouse", id: w.id, name: w.name })} className="cursor-pointer">
+              <rect x={w.x - 5} y={w.y - 5} width="10" height="10" fill="#0b0f17" stroke="#8a96a8" strokeWidth="1.3" />
+              {!compact && <text x={w.x} y={w.y - 9} fontSize="7" fill="#8a96a8" textAnchor="middle">{w.name}</text>}
+            </g>
+          ))}
+ 
+        {/* Bridges */}
+        {layers?.bridges !== false &&
+          BRIDGES.map((b) => (
+            <g key={b.id} onClick={() => onSelect && onSelect({ type: "bridge", id: b.id, name: b.name, status: b.status })} className="cursor-pointer">
+              <circle cx={b.x} cy={b.y} r="4" fill={b.status === "restricted" ? COLORS.warn : "#3a4a63"} stroke="#0b0f17" strokeWidth="1" />
+            </g>
+          ))}
+ 
+        {/* Checkpoints */}
+        {layers?.checkpoints !== false &&
+          CHECKPOINTS.map((c) => (
+            <g key={c.id}>
+              <rect x={c.x - 3} y={c.y - 3} width="6" height="6" fill="#0b0f17" stroke="#5b6b85" strokeWidth="1" transform={`rotate(45 ${c.x} ${c.y})`} />
+            </g>
+          ))}
+ 
+        {/* Field report marker */}
+        {layers?.fieldReports !== false && (
+          <g onClick={() => onSelect && onSelect({ type: "fieldreport", id: "FR-2048" })} className="cursor-pointer">
+            <circle cx={CITIES.bomdila.x - 10} cy={CITIES.bomdila.y + 10} r="5" fill="none" stroke={COLORS.warn} strokeWidth="1.5" />
+            <circle cx={CITIES.bomdila.x - 10} cy={CITIES.bomdila.y + 10} r="2" fill={COLORS.warn} />
+          </g>
+        )}
+ 
+        {/* Disruption point */}
+        {routeStates.nh13?.status === "critical" && layers?.predicted !== false && (
+          <g>
+            <circle cx={CITIES.kalaktang.x + 4} cy={CITIES.kalaktang.y - 6} r="9" fill="none" stroke={COLORS.crit} strokeWidth="1.5">
+              <animate attributeName="r" values="7;14;7" dur="1.8s" repeatCount="indefinite" />
+              <animate attributeName="opacity" values="0.8;0.1;0.8" dur="1.8s" repeatCount="indefinite" />
+            </circle>
+            <circle cx={CITIES.kalaktang.x + 4} cy={CITIES.kalaktang.y - 6} r="3.5" fill={COLORS.crit} />
+          </g>
+        )}
+ 
+        {/* Cities */}
+        {[CITIES.guwahati, CITIES.tawang, CITIES.shillong, CITIES.siliguri, CITIES.gangtok].map((c) => (
+          <g key={c.name}>
+            <circle cx={c.x} cy={c.y} r="2.6" fill="#e6eaf0" />
+            <text x={c.x + 6} y={c.y + 3} fontSize="8.5" fill="#c3cbd8" fontFamily="ui-monospace">{c.name}</text>
+          </g>
+        ))}
+ 
+        {/* Vehicles */}
+        {layers?.vehicles !== false &&
+          vehicles.map((v) => {
+            const route = ROUTES.find((r) => r.id === v.routeId);
+            if (!route) return null;
+            const pos = pointAlongPath(route.id, v.progress);
+            return (
+              <g key={v.id} onClick={() => onSelect && onSelect({ type: "vehicle", id: v.id, name: v.type, shipmentId: v.shipmentId })} className="cursor-pointer">
+                <circle cx={pos.x} cy={pos.y} r="6" fill="#0b0f17" stroke={COLORS.route} strokeWidth="1.6" />
+                <circle cx={pos.x} cy={pos.y} r="2" fill={COLORS.route} />
+              </g>
+            );
+          })}
+      </svg>
+    </div>
+  );
+}
+ 
+// Waypoint approximations of each route's curve, used to place vehicle
+// markers at a given progress (0..1) without depending on DOM path
+// measurement (kept intentionally simple for the prototype).
+const ROUTE_WAYPOINTS = {
+  nh13: [CITIES.guwahati, CITIES.bhalukpong, CITIES.kalaktang, CITIES.bomdila, CITIES.tawang],
+  altB: [CITIES.guwahati, CITIES.bhalukpong, CITIES.dirang, CITIES.tawang],
+  nh10: [CITIES.siliguri, CITIES.gangtok],
+  nh6: [CITIES.guwahati, CITIES.shillong],
+};
+ 
+function pointAlongPath(routeId, progress) {
+  const pts = ROUTE_WAYPOINTS[routeId];
+  if (!pts || pts.length < 2) return { x: 0, y: 0 };
+  const segLens = [];
+  let total = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const dx = pts[i + 1].x - pts[i].x;
+    const dy = pts[i + 1].y - pts[i].y;
+    const len = Math.sqrt(dx * dx + dy * dy);
+    segLens.push(len);
+    total += len;
+  }
+  let target = Math.max(0, Math.min(1, progress)) * total;
+  for (let i = 0; i < segLens.length; i++) {
+    if (target <= segLens[i] || i === segLens.length - 1) {
+      const t = segLens[i] === 0 ? 0 : target / segLens[i];
+      const a = pts[i], b = pts[i + 1];
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+    }
+    target -= segLens[i];
+  }
+  return pts[pts.length - 1];
+}
+ 
+/* ============================ APPLICATION SHELL ============================ */
+ 
+const NAV_ITEMS = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "map", label: "Live Map", icon: MapIcon },
+  { id: "shipments", label: "Shipments", icon: Package },
+  { id: "risk", label: "Risk Intelligence", icon: Activity },
+  { id: "alerts", label: "Alerts", icon: Bell },
+  { id: "field", label: "Field Reports", icon: ClipboardList },
+  { id: "analytics", label: "Analytics", icon: BarChart3 },
+];
+ 
+export default function App() {
+  const [page, setPage] = useState("overview");
+  const [selectedShipmentId, setSelectedShipmentId] = useState(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+ 
+  // ---- Simulation-affected state ----
+  const [env, setEnv] = useState({ rainfall: 34, soilMoisture: 28, slope: 22, roadCondition: 88 });
+  const [routeStates, setRouteStates] = useState({
+    nh13: { status: "safe" },
+    altB: { status: "safe" },
+    nh10: { status: "safe" },
+    nh6: { status: "safe" },
+  });
+  const [disruption, setDisruption] = useState(null); // {probability, confidence, window, severity, contributors}
+  const [affectedShipmentIds, setAffectedShipmentIds] = useState([]);
+  const [shipments, setShipments] = useState(SHIPMENTS_BASE);
+  const [alerts, setAlerts] = useState(ALERTS_BASE);
+  const [fieldReports, setFieldReports] = useState(FIELD_REPORTS_BASE);
+ 
+  const [simRunning, setSimRunning] = useState(false);
+  const [simStep, setSimStep] = useState(0);
+  const [simLabel, setSimLabel] = useState("");
+  const [everRun, setEverRun] = useState(false);
+ 
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [toast, setToast] = useState(null);
+  const timers = useRef([]);
+ 
+  const showToast = (msg) => {
+    setToast(msg);
+    const t = setTimeout(() => setToast(null), 3200);
+    timers.current.push(t);
+  };
+ 
+  useEffect(() => () => timers.current.forEach(clearTimeout), []);
+ 
+  const at = (ms, fn) => {
+    const t = setTimeout(fn, ms);
+    timers.current.push(t);
+  };
+ 
+  const fieldReportVerification = useMemo(() => fieldReportAnalyzer(fieldReports[0], env), [env, fieldReports]);
+ 
+  const runSimulation = () => {
+    if (simRunning) return;
+    setSimRunning(true);
+    setEverRun(true);
+    setSimStep(1);
+    setSimLabel("Ingesting live rainfall telemetry\u2026");
+ 
+    at(600, () => {
+      setEnv((e) => ({ ...e, rainfall: 91 }));
+      setSimStep(2);
+      setSimLabel("Soil moisture rising along NH-13 corridor\u2026");
+    });
+    at(1400, () => {
+      setEnv((e) => ({ ...e, soilMoisture: 78 }));
+      setSimStep(3);
+      setSimLabel("Evaluating slope-instability sensors\u2026");
+    });
+    at(2200, () => {
+      setEnv((e) => ({ ...e, slope: 73, roadCondition: 46 }));
+      setRouteStates((rs) => ({ ...rs, nh13: { status: "warning" } }));
+      setSimStep(4);
+      setSimLabel("NH-13 corridor status escalating\u2026");
+    });
+    at(3000, () => {
+      setRouteStates((rs) => ({ ...rs, nh13: { status: "critical" } }));
+      setSimStep(5);
+      setSimLabel("Running disruption prediction model\u2026");
+    });
+    at(3900, () => {
+      const pred = predictionEngine({ rainfall: 91, soilMoisture: 78, slope: 73, roadCondition: 46 }, 69, 61);
+      setDisruption(pred);
+      setAlerts((a) => [
+        {
+          id: "AL-9001",
+          severity: "HIGH",
+          title: "NH-13 disruption predicted",
+          location: "Tawang Corridor",
+          time: "16:42 IST",
+          affected: "7 shipments",
+          action: "Protect affected shipments and evaluate alternate corridors.",
+          probability: pred.probability,
+          window: pred.window,
+        },
+        ...a,
+      ]);
+      setSimStep(6);
+      setSimLabel("Cross-referencing active shipment manifests\u2026");
+    });
+    at(4700, () => {
+      const impacted = shipmentImpactAnalyzer(shipments, "nh13").map((s) => s.id);
+      setAffectedShipmentIds(impacted);
+      setShipments((prev) =>
+        prev.map((s) => (s.routeId === "nh13" ? { ...s, risk: 84, status: "Needs rerouting" } : s))
+      );
+      setSimStep(7);
+      setSimLabel("Generating explainable AI analysis\u2026");
+    });
+    at(5500, () => {
+      setSimStep(8);
+      setSimLabel("Comparing alternate corridors\u2026");
+    });
+    at(6300, () => {
+      setSimStep(9);
+      setSimLabel("Recommendation ready \u2014 Alternate Corridor B");
+      setSimRunning(false);
+      showToast("Disruption predicted on NH-13. Recommended action available.");
+    });
+  };
+ 
+  const resetSimulation = () => {
+    timers.current.forEach(clearTimeout);
+    timers.current = [];
+    setSimRunning(false);
+    setSimStep(0);
+    setSimLabel("");
+    setEnv({ rainfall: 34, soilMoisture: 28, slope: 22, roadCondition: 88 });
+    setRouteStates({ nh13: { status: "safe" }, altB: { status: "safe" }, nh10: { status: "safe" }, nh6: { status: "safe" } });
+    setDisruption(null);
+    setAffectedShipmentIds([]);
+    setShipments(SHIPMENTS_BASE);
+    setAlerts(ALERTS_BASE);
+    setEverRun(false);
+    showToast("Simulation reset.");
+  };
+ 
+  const approveReroute = () => {
+    setRouteStates((rs) => ({ ...rs, nh13: { status: "critical", fading: true }, altB: { status: "recommended" }, __previewId: null }));
+    setShipments((prev) =>
+      prev.map((s) =>
+        s.id === "MED-1842"
+          ? { ...s, routeId: "altB", risk: 19, eta: "8h 48m", status: "REROUTED" }
+          : s
+      )
+    );
+    showToast("Route updated successfully.");
+    at(400, () => showToast("Critical shipment protected."));
+  };
+ 
+  const openShipment = (id) => {
+    setSelectedShipmentId(id);
+    setPage("shipment-detail");
+  };
+ 
+  const kpis = useMemo(() => {
+    const atRisk = shipments.filter((s) => s.risk >= 60).length;
+    return {
+      active: 128,
+      atRisk,
+      predicted: disruption ? 5 : 4,
+      critical: routeStates.nh13?.status === "critical" ? 3 : 2,
+      protected: everRun && shipments.find((s) => s.id === "MED-1842")?.status === "REROUTED" ? 25 : 24,
+    };
+  }, [shipments, disruption, routeStates, everRun]);
+ 
+  const vehicles = useMemo(() => {
+    return VEHICLES_BASE.map((v) =>
+      v.shipmentId === "MED-1842" && shipments.find((s) => s.id === "MED-1842")?.routeId === "altB"
+        ? { ...v, routeId: "altB" }
+        : v
+    );
+  }, [shipments]);
+ 
+  return (
+    <div className="w-full h-full min-h-[760px] flex text-[13px]" style={{ background: COLORS.bg, color: COLORS.text, fontFamily: "Inter, ui-sans-serif, system-ui" }}>
+      <style>{`
+        @keyframes fadein { from { opacity:0; transform: translateY(6px);} to {opacity:1; transform:none;} }
+        * { scrollbar-width: thin; scrollbar-color: #26324a transparent; }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-thumb { background: #232e40; border-radius: 8px; }
+      `}</style>
+ 
+      <Sidebar page={page} setPage={setPage} collapsed={sidebarCollapsed} setCollapsed={setSidebarCollapsed} />
+ 
+      <div className="flex-1 flex flex-col min-w-0">
+        <Topbar
+          simRunning={simRunning}
+          onRunSimulation={runSimulation}
+          onResetSimulation={resetSimulation}
+          everRun={everRun}
+          alertsCount={alerts.length}
+        />
+ 
+        {simRunning && (
+          <div className="px-6 py-2 border-b flex items-center gap-3 text-xs font-mono" style={{ borderColor: COLORS.border, background: "#0e1420" }}>
+            <span className="flex items-center gap-1.5 text-[#3b82f6] font-semibold tracking-wide">
+              <Loader2 size={13} className="animate-spin" /> SIMULATION MODE
+            </span>
+            <span className="text-[#8a96a8]">Step {simStep} / 9 &middot; {simLabel}</span>
+            <div className="flex-1 h-1 bg-[#1a2230] rounded-full overflow-hidden max-w-xs ml-2">
+              <div className="h-full bg-[#3b82f6] transition-all duration-500" style={{ width: `${(simStep / 9) * 100}%` }} />
+            </div>
+          </div>
+        )}
+ 
+        <div className="flex-1 overflow-y-auto">
+          {page === "overview" && (
+            <OverviewPage
+              kpis={kpis}
+              disruption={disruption}
+              routeStates={routeStates}
+              vehicles={vehicles}
+              shipments={shipments}
+              onRunSimulation={runSimulation}
+              onOpenAI={() => setAiPanelOpen(true)}
+              onProtectShipments={() => openShipment("MED-1842")}
+              simRunning={simRunning}
+              onSelectMapEntity={() => {}}
+            />
+          )}
+          {page === "map" && (
+            <LiveMapPage routeStates={routeStates} vehicles={vehicles} shipments={shipments} disruption={disruption} />
+          )}
+          {page === "shipments" && (
+            <ShipmentsPage shipments={shipments} onOpen={openShipment} affectedIds={affectedShipmentIds} />
+          )}
+          {page === "shipment-detail" && (
+            <ShipmentDetailPage
+              shipmentId={selectedShipmentId || "MED-1842"}
+              shipments={shipments}
+              disruption={disruption}
+              routeStates={routeStates}
+              onBack={() => setPage("shipments")}
+              onApproveReroute={approveReroute}
+              onOpenAI={() => setAiPanelOpen(true)}
+            />
+          )}
+          {page === "risk" && <RiskIntelligencePage env={env} disruption={disruption} routeStates={routeStates} />}
+          {page === "alerts" && <AlertsPage alerts={alerts} onOpenShipment={openShipment} />}
+          {page === "field" && (
+            <FieldReportsPage reports={fieldReports} setReports={setFieldReports} verification={fieldReportVerification} />
+          )}
+          {page === "analytics" && <AnalyticsPage />}
+        </div>
+      </div>
+ 
+      <AIAnalysisPanel open={aiPanelOpen} onClose={() => setAiPanelOpen(false)} disruption={disruption} env={env} />
+      <Toast toast={toast} />
+    </div>
+  );
+}
+ 
+/* ================================ SIDEBAR ================================ */
+ 
+function Sidebar({ page, setPage, collapsed, setCollapsed }) {
+  return (
+    <div
+      className={cls("flex flex-col border-r transition-all duration-200 shrink-0", collapsed ? "w-[64px]" : "w-[228px]")}
+      style={{ background: "#0c111a", borderColor: COLORS.border }}
+    >
+      <div className="h-16 flex items-center gap-2.5 px-4 border-b" style={{ borderColor: COLORS.border }}>
+        <div className="w-8 h-8 rounded flex items-center justify-center shrink-0" style={{ background: "#132033", border: `1px solid ${COLORS.route}55` }}>
+          <Navigation size={16} style={{ color: COLORS.route }} />
+        </div>
+        {!collapsed && (
+          <div className="min-w-0">
+            <div className="text-[15px] font-semibold tracking-wide text-white leading-none">MARG</div>
+            <div className="text-[10px] text-[#6b7890] mt-1 truncate">Regional Logistics Intelligence</div>
+          </div>
+        )}
+      </div>
+ 
+      <nav className="flex-1 py-3 px-2 space-y-0.5">
+        {NAV_ITEMS.map((item) => {
+          const active = page === item.id || (item.id === "shipments" && page === "shipment-detail");
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              onClick={() => setPage(item.id)}
+              className={cls(
+                "w-full flex items-center gap-3 px-3 py-2 rounded-md text-[13px] transition-colors relative",
+                active ? "text-white" : "text-[#8a96a8] hover:text-white hover:bg-[#131b28]"
+              )}
+              style={active ? { background: "#132033" } : {}}
+            >
+              {active && <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full" style={{ background: COLORS.route }} />}
+              <Icon size={16} className="shrink-0" />
+              {!collapsed && <span className="truncate">{item.label}</span>}
+            </button>
+          );
+        })}
+      </nav>
+ 
+      <div className="px-2 pb-3 space-y-0.5 border-t pt-3" style={{ borderColor: COLORS.border }}>
+        <div className={cls("flex items-center gap-2 px-3 py-2 text-[#8a96a8] text-[12px]", collapsed && "justify-center")}>
+          <Circle size={8} fill={COLORS.safe} stroke="none" />
+          {!collapsed && <span>System Status: Nominal</span>}
+        </div>
+        <button className="w-full flex items-center gap-3 px-3 py-2 rounded-md text-[13px] text-[#8a96a8] hover:text-white hover:bg-[#131b28]">
+          <Settings size={16} className="shrink-0" />
+          {!collapsed && <span>Settings</span>}
+        </button>
+        <div className={cls("flex items-center gap-2.5 px-3 py-2.5 mt-1 rounded-md", collapsed && "justify-center")} style={{ background: "#0f151f" }}>
+          <div className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-[11px] font-semibold" style={{ background: "#1a2436", color: "#c3cbd8" }}>
+            RO
+          </div>
+          {!collapsed && (
+            <div className="min-w-0">
+              <div className="text-[12px] text-white truncate">Regional Logistics Officer</div>
+              <div className="text-[10px] text-[#6b7890]">Northeast Region</div>
+            </div>
+          )}
+        </div>
+      </div>
+      <button
+        onClick={() => setCollapsed((c) => !c)}
+        className="h-8 flex items-center justify-center border-t text-[#5b6b85] hover:text-white"
+        style={{ borderColor: COLORS.border }}
+      >
+        {collapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+      </button>
+    </div>
+  );
+}
+ 
+/* ================================= TOPBAR ================================= */
+ 
+function Topbar({ simRunning, onRunSimulation, onResetSimulation, everRun, alertsCount }) {
+  const [q, setQ] = useState("");
+  const [notifOpen, setNotifOpen] = useState(false);
+  return (
+    <div className="h-16 flex items-center justify-between px-6 border-b shrink-0" style={{ borderColor: COLORS.border, background: "#0a0e14" }}>
+      <div className="flex items-center gap-3 flex-1 max-w-md">
+        <div className="flex items-center gap-2 w-full rounded-md border px-3 py-1.5" style={{ borderColor: COLORS.border, background: "#0d121b" }}>
+          <Search size={14} className="text-[#5b6b85]" />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search shipments, routes, corridors\u2026"
+            className="bg-transparent outline-none text-[12.5px] w-full placeholder:text-[#5b6b85] text-white"
+          />
+        </div>
+      </div>
+ 
+      <div className="flex items-center gap-3">
+        <button
+          onClick={onRunSimulation}
+          disabled={simRunning}
+          className={cls(
+            "flex items-center gap-2 px-3.5 py-2 rounded-md text-[12.5px] font-medium border transition-colors",
+            simRunning ? "opacity-50 cursor-not-allowed" : "hover:brightness-110"
+          )}
+          style={{ background: "#132033", borderColor: COLORS.route + "60", color: "#bcd3ff" }}
+        >
+          <Play size={13} />
+          Run Disruption Simulation
+        </button>
+        {everRun && (
+          <button
+            onClick={onResetSimulation}
+            className="flex items-center gap-2 px-3 py-2 rounded-md text-[12.5px] border text-[#8a96a8] hover:text-white"
+            style={{ borderColor: COLORS.border }}
+          >
+            <RotateCcw size={13} />
+            Reset
+          </button>
+        )}
+ 
+        <div className="w-px h-6" style={{ background: COLORS.border }} />
+ 
+        <div className="relative">
+          <button onClick={() => setNotifOpen((o) => !o)} className="relative p-2 rounded-md hover:bg-[#131b28] text-[#8a96a8] hover:text-white">
+            <Bell size={16} />
+            {alertsCount > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full" style={{ background: COLORS.crit }} />
+            )}
+          </button>
+          {notifOpen && (
+            <div className="absolute right-0 top-10 w-72 rounded-lg border p-3 z-50" style={{ background: COLORS.panel2, borderColor: COLORS.border }}>
+              <div className="text-[12px] text-[#8a96a8] mb-2">Notifications</div>
+              <div className="text-[12.5px] text-white">{alertsCount} active operational alert{alertsCount === 1 ? "" : "s"}</div>
+              <div className="text-[11px] text-[#6b7890] mt-1">Open Alerts to review details.</div>
+            </div>
+          )}
+        </div>
+ 
+        <div className="flex items-center gap-2 pl-1">
+          <MapPin size={13} className="text-[#5b6b85]" />
+          <span className="text-[12.5px] text-[#c3cbd8]">Northeast India</span>
+        </div>
+ 
+        <div className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold" style={{ background: "#1a2436", color: "#c3cbd8" }}>
+          RO
+        </div>
+      </div>
+    </div>
+  );
+}
+ 
+/* =============================== OVERVIEW PAGE =============================== */
+ 
+function OverviewPage({ kpis, disruption, routeStates, vehicles, shipments, onRunSimulation, onOpenAI, onProtectShipments, simRunning }) {
+  return (
+    <div className="p-6 space-y-6">
+      <div className="flex items-start justify-between flex-wrap gap-3">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-xl font-semibold text-white tracking-tight">Regional Operations Center</h1>
+            <span className="flex items-center gap-1.5 text-[10px] font-mono font-semibold px-2 py-0.5 rounded border" style={{ color: COLORS.safe, borderColor: COLORS.safe + "50", background: "rgba(34,197,94,0.08)" }}>
+              <Circle size={6} fill={COLORS.safe} stroke="none" className="animate-pulse" /> LIVE
+            </span>
+          </div>
+          <p className="text-[12.5px] text-[#8a96a8] mt-1">Northeast India</p>
+        </div>
+        <div className="text-[11.5px] text-[#6b7890] font-mono mt-1">Last updated: 16:42 IST</div>
+      </div>
+ 
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
+        <KpiCard label="Active Shipments" value={kpis.active} trend="+4 today" trendUp accent={COLORS.route} icon={Truck} />
+        <KpiCard label="At-Risk Shipments" value={kpis.atRisk} trend={kpis.atRisk > 1 ? `\u2191 ${kpis.atRisk - 1} from last hour` : "Stable"} trendUp={kpis.atRisk > 1} accent={COLORS.warn} icon={ShieldAlert} />
+        <KpiCard label="Predicted Disruptions" value={kpis.predicted} trend={disruption ? "\u2191 1 new" : "Stable"} trendUp={!!disruption} accent={COLORS.crit} icon={TriangleAlert} />
+        <KpiCard label="Critical Corridors" value={kpis.critical} trend={routeStates.nh13?.status === "critical" ? "NH-13 escalated" : "Stable"} trendUp={routeStates.nh13?.status === "critical"} accent={COLORS.crit} icon={RouteIcon} />
+        <KpiCard label="Routes Protected" value={kpis.protected} trend="+1 this week" trendUp={false} accent={COLORS.safe} icon={ShieldCheck} />
+      </div>
+ 
+      <div className="grid grid-cols-1 xl:grid-cols-5 gap-5">
+        <div className="xl:col-span-3 space-y-5">
+          {disruption ? (
+            <Panel className="p-5 border" style={{ borderColor: COLORS.crit + "50" }}>
+              <div className="flex items-start justify-between flex-wrap gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-md flex items-center justify-center" style={{ background: "rgba(239,68,68,0.12)" }}>
+                    <TriangleAlert size={17} style={{ color: COLORS.crit }} />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-mono tracking-wider text-[#f2879a]">AI PREDICTED DISRUPTION</div>
+                    <div className="text-[15px] font-semibold text-white">NH-13 \u2014 Tawang Corridor</div>
+                  </div>
+                </div>
+                <SeverityBadge level={disruption.severity} size="md" />
+              </div>
+ 
+              <div className="grid grid-cols-3 gap-4 mt-5">
+                <StatBlock label="Accessibility failure probability" value={`${disruption.probability}%`} color={COLORS.crit} />
+                <StatBlock label="Expected window" value={disruption.window} />
+                <StatBlock label="Affected shipments" value={String(shipments.filter((s) => s.routeId === "nh13").length)} />
+              </div>
+ 
+              <div className="mt-5 space-y-2.5">
+                <div className="text-[11px] uppercase tracking-wide text-[#8a96a8]">Why?</div>
+                {disruption.contributors.map((c) => (
+                  <div key={c.label} className="flex items-center gap-3">
+                    <span className="w-40 text-[12px] text-[#c3cbd8] shrink-0">{c.label}</span>
+                    <ProgressBar value={c.value} color={c.value > 75 ? COLORS.crit : c.value > 55 ? COLORS.warn : COLORS.route} />
+                    <span className="w-9 text-right text-[12px] font-mono text-white">{c.value}%</span>
+                  </div>
+                ))}
+              </div>
+ 
+              <p className="text-[12.5px] text-[#a8b2c2] leading-relaxed mt-4">
+                MARG detected a combination of rapidly increasing rainfall, elevated soil moisture and slope
+                instability along the NH-13 corridor. Similar environmental conditions preceded multiple
+                historical disruptions in this region.
+              </p>
+ 
+              <div className="flex gap-3 mt-5">
+                <button onClick={onOpenAI} className="px-4 py-2 rounded-md text-[12.5px] font-medium border text-[#c3cbd8] hover:text-white" style={{ borderColor: COLORS.border }}>
+                  View AI Analysis
+                </button>
+                <button onClick={onProtectShipments} className="px-4 py-2 rounded-md text-[12.5px] font-medium text-white" style={{ background: COLORS.route }}>
+                  Protect Affected Shipments
+                </button>
+              </div>
+            </Panel>
+          ) : (
+            <Panel className="p-5 flex items-center justify-between flex-wrap gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-md flex items-center justify-center" style={{ background: "rgba(34,197,94,0.1)" }}>
+                  <ShieldCheck size={17} style={{ color: COLORS.safe }} />
+                </div>
+                <div>
+                  <div className="text-[14px] font-medium text-white">All monitored corridors nominal</div>
+                  <p className="text-[12px] text-[#8a96a8] mt-0.5">No active disruption predictions. Environmental signals within expected range.</p>
+                </div>
+              </div>
+              <button
+                onClick={onRunSimulation}
+                disabled={simRunning}
+                className="flex items-center gap-2 px-4 py-2 rounded-md text-[12.5px] font-medium text-white shrink-0"
+                style={{ background: COLORS.route }}
+              >
+                <Play size={13} /> Run Disruption Simulation
+              </button>
+            </Panel>
+          )}
+ 
+          <Panel className="p-0 overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b" style={{ borderColor: COLORS.border }}>
+              <span className="text-[12.5px] font-medium text-white">Corridor Overview</span>
+              <span className="text-[11px] text-[#6b7890] font-mono">Guwahati \u2013 Tawang</span>
+            </div>
+            <div className="h-72">
+              <MapView routeStates={routeStates} vehicles={vehicles} shipments={shipments} compact layers={{}} />
+            </div>
+          </Panel>
+        </div>
+ 
+        <div className="xl:col-span-2 space-y-5">
+          <Panel className="p-0 overflow-hidden">
+            <div className="px-4 py-3 border-b flex items-center justify-between" style={{ borderColor: COLORS.border }}>
+              <span className="text-[12.5px] font-medium text-white">Priority Shipment</span>
+              <SeverityBadge level={shipments.find((s) => s.id === "MED-1842")?.risk >= 60 ? "HIGH" : "MEDIUM"} />
+            </div>
+            <div className="p-4 space-y-3">
+              <div>
+                <div className="text-[15px] font-semibold text-white">MED-1842</div>
+                <div className="text-[12px] text-[#8a96a8]">Emergency Medical Supplies</div>
+              </div>
+              <div className="flex items-center gap-2 text-[12px] text-[#c3cbd8]">
+                <span>Guwahati</span>
+                <ArrowRight size={12} className="text-[#5b6b85]" />
+                <span>Tawang</span>
+              </div>
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <StatBlock label="ETA" value={shipments.find((s) => s.id === "MED-1842")?.eta} small />
+                <StatBlock
+                  label="Risk"
+                  value={`${shipments.find((s) => s.id === "MED-1842")?.risk}%`}
+                  color={riskColor(shipments.find((s) => s.id === "MED-1842")?.risk || 0)}
+                  small
+                />
+              </div>
+              <button onClick={onProtectShipments} className="w-full mt-1 px-3 py-2 rounded-md text-[12.5px] font-medium text-white" style={{ background: COLORS.route }}>
+                Open Shipment
+              </button>
+            </div>
+          </Panel>
+ 
+          <Panel className="p-4">
+            <div className="text-[12.5px] font-medium text-white mb-3">Recent Field Intelligence</div>
+            <div className="flex gap-3">
+              <div className="w-9 h-9 rounded-md flex items-center justify-center shrink-0" style={{ background: "rgba(245,158,11,0.1)" }}>
+                <ClipboardList size={16} style={{ color: COLORS.warn }} />
+              </div>
+              <div>
+                <div className="text-[12.5px] text-white">FR-2048 \u2014 NH-13 / Bomdila Sector</div>
+                <div className="text-[11.5px] text-[#8a96a8] mt-0.5">Road surface deterioration reported, 15:38 IST</div>
+              </div>
+            </div>
+          </Panel>
+        </div>
+      </div>
+    </div>
+  );
+}
+ 
+function StatBlock({ label, value, color, small }) {
+  return (
+    <div>
+      <div className={cls("text-[#8a96a8] uppercase tracking-wide", small ? "text-[10px]" : "text-[11px]")}>{label}</div>
+      <div className={cls("font-mono font-semibold mt-0.5", small ? "text-[16px]" : "text-[20px]")} style={{ color: color || "#fff" }}>
+        {value}
+      </div>
+    </div>
+  );
+}
+ 
+/* =============================== LIVE MAP PAGE =============================== */
+ 
+function LiveMapPage({ routeStates, vehicles, shipments, disruption }) {
+  const [layers, setLayers] = useState({
+    roads: true, bridges: true, warehouses: true,
+    rainfall: false, soilMoisture: false, slopeRisk: false,
+    vehicles: true, shipmentsL: true, destinations: true,
+    current: true, predicted: true, historical: false,
+    checkpoints: true, fieldReports: true,
+  });
+  const [selected, setSelected] = useState(null);
+ 
+  const toggle = (k) => setLayers((l) => ({ ...l, [k]: !l[k] }));
+ 
+  const groups = [
+    { title: "Infrastructure", items: [["roads", "Roads"], ["bridges", "Bridges"], ["warehouses", "Warehouses"], ["checkpoints", "Checkpoints"]] },
+    { title: "Environment", items: [["rainfall", "Rainfall"], ["soilMoisture", "Soil moisture"], ["slopeRisk", "Slope risk"]] },
+    { title: "Logistics", items: [["vehicles", "Vehicles"], ["shipmentsL", "Shipments"], ["destinations", "Destinations"]] },
+    { title: "Risk", items: [["current", "Current disruptions"], ["predicted", "Predicted disruptions"], ["historical", "Historical incidents"]] },
+  ];
+ 
+  return (
+    <div className="p-6 h-full flex flex-col">
+      <div className="flex items-center justify-between mb-4">
+        <div>
+          <h1 className="text-xl font-semibold text-white tracking-tight">Live Map</h1>
+          <p className="text-[12.5px] text-[#8a96a8] mt-1">Real-time corridor, infrastructure and logistics visualization</p>
+        </div>
+        <Legend />
+      </div>
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-4 gap-4 min-h-[560px]">
+        <Panel className="lg:col-span-3 p-0 overflow-hidden">
+          <MapView routeStates={routeStates} vehicles={vehicles} shipments={shipments} layers={layers} onSelect={setSelected} selected={selected} />
+        </Panel>
+        <div className="space-y-4">
+          <Panel className="p-4">
+            <div className="flex items-center gap-2 text-[12.5px] font-medium text-white mb-3">
+              <Layers size={14} /> Layer Controls
+            </div>
+            <div className="space-y-4">
+              {groups.map((g) => (
+                <div key={g.title}>
+                  <div className="text-[10.5px] uppercase tracking-wide text-[#6b7890] mb-1.5">{g.title}</div>
+                  <div className="space-y-1.5">
+                    {g.items.map(([k, label]) => (
+                      <label key={k} className="flex items-center gap-2 text-[12px] text-[#c3cbd8] cursor-pointer">
+                        <input type="checkbox" checked={!!layers[k]} onChange={() => toggle(k)} className="accent-blue-500" />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Panel>
+ 
+          <Panel className="p-4 min-h-[120px]">
+            <div className="text-[12.5px] font-medium text-white mb-2">Selection Detail</div>
+            {!selected ? (
+              <p className="text-[11.5px] text-[#6b7890]">Click a route, vehicle, region, bridge or field report on the map to inspect it.</p>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="text-[13px] text-white font-medium">{selected.name || selected.id}</div>
+                <div className="text-[11px] text-[#8a96a8] capitalize">{selected.type}</div>
+                {selected.type === "route" && (
+                  <div className="text-[11.5px] text-[#c3cbd8]">
+                    Status: <span style={{ color: routeStatusColor(routeStates[selected.id]?.status) }}>{routeStates[selected.id]?.status || "safe"}</span>
+                  </div>
+                )}
+                {selected.type === "bridge" && (
+                  <div className="text-[11.5px] text-[#c3cbd8]">Status: {selected.status}</div>
+                )}
+              </div>
+            )}
+          </Panel>
+        </div>
+      </div>
+    </div>
+  );
+}
+ 
+function Legend() {
+  const items = [
+    ["Normal", COLORS.safe],
+    ["At risk", COLORS.warn],
+    ["Critical", COLORS.crit],
+    ["AI recommended", COLORS.route],
+  ];
+  return (
+    <div className="flex items-center gap-4">
+      {items.map(([l, c]) => (
+        <div key={l} className="flex items-center gap-1.5 text-[11px] text-[#8a96a8]">
+          <span className="w-2.5 h-2.5 rounded-full" style={{ background: c }} />
+          {l}
+        </div>
+      ))}
+    </div>
+  );
+}
+ 
+/* =============================== SHIPMENTS PAGE =============================== */
+ 
+function ShipmentsPage({ shipments, onOpen, affectedIds }) {
+  const [filter, setFilter] = useState("all");
+  const filtered = shipments.filter((s) => {
+    if (filter === "all") return true;
+    if (filter === "risk") return s.risk >= 60;
+    if (filter === "reroute") return s.status === "Needs rerouting" || s.status === "REROUTED";
+    return true;
+  });
+  return (
+    <div className="p-6 space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-xl font-semibold text-white tracking-tight">Shipment Intelligence</h1>
+          <p className="text-[12.5px] text-[#8a96a8] mt-1">Active shipments across monitored corridors</p>
+        </div>
+        <div className="flex items-center gap-2">
+          {[["all", "All"], ["risk", "At risk"], ["reroute", "Rerouting"]].map(([k, l]) => (
+            <button
+              key={k}
+              onClick={() => setFilter(k)}
+              className={cls("px-3 py-1.5 rounded-md text-[12px] border", filter === k ? "text-white" : "text-[#8a96a8]")}
+              style={{ borderColor: COLORS.border, background: filter === k ? "#132033" : "transparent" }}
+            >
+              {l}
+            </button>
+          ))}
+        </div>
+      </div>
+ 
+      <Panel className="overflow-hidden">
+        <table className="w-full text-left">
+          <thead>
+            <tr className="text-[10.5px] uppercase tracking-wide text-[#6b7890] border-b" style={{ borderColor: COLORS.border }}>
+              <th className="px-4 py-3 font-medium">Shipment ID</th>
+              <th className="px-4 py-3 font-medium">Cargo</th>
+              <th className="px-4 py-3 font-medium">Route</th>
+              <th className="px-4 py-3 font-medium">ETA</th>
+              <th className="px-4 py-3 font-medium">Risk</th>
+              <th className="px-4 py-3 font-medium">Status</th>
+              <th className="px-4 py-3"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.map((s) => (
+              <tr
+                key={s.id}
+                onClick={() => onOpen(s.id)}
+                className="border-b cursor-pointer hover:bg-[#0f1622] transition-colors"
+                style={{ borderColor: "#151d2b" }}
+              >
+                <td className="px-4 py-3">
+                  <div className="text-[13px] text-white font-medium font-mono">{s.id}</div>
+                  {affectedIds.includes(s.id) && <div className="text-[10px] text-[#f2879a] mt-0.5">Affected by predicted disruption</div>}
+                </td>
+                <td className="px-4 py-3 text-[12.5px] text-[#c3cbd8]">{s.cargo}</td>
+                <td className="px-4 py-3 text-[12.5px] text-[#c3cbd8]">
+                  {s.origin} <ArrowRight size={10} className="inline mx-1 text-[#5b6b85]" /> {s.destination}
+                </td>
+                <td className="px-4 py-3 text-[12.5px] font-mono text-[#c3cbd8]">{s.eta}</td>
+                <td className="px-4 py-3">
+                  <span className="text-[12.5px] font-mono font-medium" style={{ color: riskColor(s.risk) }}>
+                    {riskLabel(s.risk)} \u00b7 {s.risk}%
+                  </span>
+                </td>
+                <td className="px-4 py-3">
+                  <span
+                    className={cls("text-[11px] font-mono px-2 py-1 rounded border")}
+                    style={{
+                      color: s.status === "REROUTED" ? COLORS.route : s.status === "Needs rerouting" ? COLORS.warn : COLORS.safe,
+                      borderColor: (s.status === "REROUTED" ? COLORS.route : s.status === "Needs rerouting" ? COLORS.warn : COLORS.safe) + "40",
+                    }}
+                  >
+                    {s.status}
+                  </span>
+                </td>
+                <td className="px-4 py-3 text-right">
+                  <ChevronRight size={15} className="text-[#5b6b85]" />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Panel>
+    </div>
+  );
+}
+ 
+/* ============================ SHIPMENT DETAIL PAGE ============================ */
+ 
+function ShipmentDetailPage({ shipmentId, shipments, disruption, routeStates, onBack, onApproveReroute, onOpenAI }) {
+  const shipment = shipments.find((s) => s.id === shipmentId) || shipments[0];
+  const isHero = shipment.id === "MED-1842";
+  const currentRoute = ROUTES.find((r) => r.id === "nh13");
+  const altRoute = ROUTES.find((r) => r.id === "altB");
+  const showOptimization = isHero && disruption && shipment.status !== "REROUTED";
+  const isProtected = isHero && shipment.status === "REROUTED";
+ 
+  return (
+    <div className="p-6 space-y-5 max-w-5xl">
+      <button onClick={onBack} className="flex items-center gap-1.5 text-[12px] text-[#8a96a8] hover:text-white">
+        <ChevronLeft size={14} /> Back to Shipments
+      </button>
+ 
+      <div className="flex items-start justify-between flex-wrap gap-3">
+        <div>
+          <div className="text-[11px] font-mono text-[#6b7890]">SHIPMENT</div>
+          <h1 className="text-2xl font-semibold text-white tracking-tight font-mono">{shipment.id}</h1>
+          <p className="text-[13px] text-[#a8b2c2] mt-1">{shipment.cargo}</p>
+        </div>
+        <span
+          className="text-[11px] font-mono px-2.5 py-1.5 rounded border"
+          style={{
+            color: isProtected ? COLORS.safe : shipment.risk >= 60 ? COLORS.crit : COLORS.warn,
+            borderColor: (isProtected ? COLORS.safe : shipment.risk >= 60 ? COLORS.crit : COLORS.warn) + "40",
+          }}
+        >
+          {isProtected ? "PROTECTED" : shipment.risk >= 60 ? "AT RISK" : "MONITORED"}
+        </span>
+      </div>
+ 
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <Panel className="p-4">
+          <div className="text-[11px] text-[#8a96a8] uppercase tracking-wide">Origin</div>
+          <div className="text-[15px] text-white mt-1">{shipment.origin}</div>
+        </Panel>
+        <Panel className="p-4">
+          <div className="text-[11px] text-[#8a96a8] uppercase tracking-wide">Destination</div>
+          <div className="text-[15px] text-white mt-1">{shipment.destination}</div>
+        </Panel>
+        <Panel className="p-4">
+          <div className="text-[11px] text-[#8a96a8] uppercase tracking-wide">ETA</div>
+          <div className="text-[15px] text-white mt-1 font-mono">{shipment.eta}</div>
+        </Panel>
+        <Panel className="p-4">
+          <div className="text-[11px] text-[#8a96a8] uppercase tracking-wide">Route Risk</div>
+          <div className="text-[15px] mt-1 font-mono font-semibold" style={{ color: riskColor(shipment.risk) }}>{shipment.risk}%</div>
+        </Panel>
+      </div>
+ 
+      <Panel className="p-0 overflow-hidden">
+        <div className="px-4 py-3 border-b flex items-center justify-between" style={{ borderColor: COLORS.border }}>
+          <span className="text-[12.5px] font-medium text-white">Current Corridor \u2014 {currentRoute.name}</span>
+          {isProtected && <span className="text-[11px] font-mono text-[#3b82f6]">Now on Alternate Corridor B</span>}
+        </div>
+        <div className="h-64">
+          <MapView
+            routeStates={isProtected ? { ...routeStates } : routeStates}
+            vehicles={VEHICLES_BASE.map((v) => (v.shipmentId === shipment.id && isProtected ? { ...v, routeId: "altB" } : v))}
+            shipments={shipments}
+            layers={{}}
+          />
+        </div>
+      </Panel>
+ 
+      {isProtected && (
+        <Panel className="p-6 border" style={{ borderColor: COLORS.safe + "50" }}>
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-10 h-10 rounded-md flex items-center justify-center" style={{ background: "rgba(34,197,94,0.12)" }}>
+              <ShieldCheck size={19} style={{ color: COLORS.safe }} />
+            </div>
+            <div>
+              <div className="text-[16px] font-semibold text-white tracking-tight">DELIVERY PROTECTED</div>
+              <div className="text-[12px] text-[#8a96a8]">Shipment {shipment.id}</div>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+            <StatBlock label="Risk reduction" value="65%" color={COLORS.safe} />
+            <StatBlock label="Additional travel time" value="28 min" />
+            <StatBlock label="Disruption avoided" value="~4h 12m" color={COLORS.route} />
+          </div>
+          <div className="mt-4 flex items-center gap-2 text-[12.5px] text-[#8a96a8]">
+            <Check size={14} style={{ color: COLORS.safe }} /> Status: Protected &middot; Rerouted at 16:42 IST
+          </div>
+        </Panel>
+      )}
+ 
+      {showOptimization && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[15px] font-semibold text-white">AI Route Recommendation</h2>
+            <button onClick={onOpenAI} className="text-[12px] text-[#8a96a8] hover:text-white flex items-center gap-1">
+              <Info size={13} /> View AI Analysis
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Panel className="p-5 border" style={{ borderColor: COLORS.crit + "40" }}>
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-[11px] uppercase tracking-wide text-[#8a96a8]">Current Route</span>
+                <SeverityBadge level="HIGH" />
+              </div>
+              <div className="text-[16px] font-semibold text-white">{currentRoute.name}</div>
+              <div className="text-[12px] text-[#8a96a8] mb-3">{currentRoute.label}</div>
+              <div className="grid grid-cols-2 gap-3">
+                <StatBlock label="Risk" value="84%" color={COLORS.crit} small />
+                <StatBlock label="ETA" value="8h 20m" small />
+              </div>
+              <div className="mt-3 flex items-center gap-1.5 text-[11.5px]" style={{ color: COLORS.warn }}>
+                <TriangleAlert size={13} /> Predicted disruption
+              </div>
+            </Panel>
+            <Panel className="p-5 border" style={{ borderColor: COLORS.route + "50" }}>
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-[11px] uppercase tracking-wide text-[#8a96a8]">Recommended Route</span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded border" style={{ color: COLORS.route, borderColor: COLORS.route + "50" }}>AI RECOMMENDED</span>
+              </div>
+              <div className="text-[16px] font-semibold text-white">{altRoute.name}</div>
+              <div className="text-[12px] text-[#8a96a8] mb-3">{altRoute.label}</div>
+              <div className="grid grid-cols-2 gap-3">
+                <StatBlock label="Risk" value="19%" color={COLORS.safe} small />
+                <StatBlock label="ETA" value="8h 48m" small />
+              </div>
+              <div className="mt-3 text-[11.5px] text-[#8a96a8]">Additional travel time: <span className="text-white font-mono">+28 min</span></div>
+            </Panel>
+          </div>
+ 
+          <Panel className="p-5">
+            <div className="flex items-center gap-2 mb-3">
+              <Zap size={14} style={{ color: COLORS.route }} />
+              <span className="text-[13px] font-medium text-white">Risk reduced by 65% for only 28 minutes of additional travel time.</span>
+            </div>
+            <div className="text-[11px] uppercase tracking-wide text-[#8a96a8] mb-2">Why this route?</div>
+            <ul className="space-y-1.5 text-[12.5px] text-[#c3cbd8]">
+              {[
+                "Avoids predicted disruption zone",
+                "Lower slope risk",
+                "Lower rainfall exposure",
+                "Better road accessibility",
+                "Acceptable ETA increase",
+              ].map((r) => (
+                <li key={r} className="flex items-center gap-2">
+                  <Check size={13} style={{ color: COLORS.safe }} /> {r}
+                </li>
+              ))}
+            </ul>
+            <div className="flex gap-3 mt-5">
+              <button onClick={onApproveReroute} className="px-5 py-2.5 rounded-md text-[13px] font-medium text-white" style={{ background: COLORS.route }}>
+                Approve Reroute
+              </button>
+              <button className="px-5 py-2.5 rounded-md text-[13px] font-medium text-[#8a96a8] border" style={{ borderColor: COLORS.border }}>
+                Keep Current Route
+              </button>
+            </div>
+          </Panel>
+        </div>
+      )}
+ 
+      {!disruption && !isProtected && (
+        <Panel className="p-5 flex items-center gap-3">
+          <ShieldCheck size={16} style={{ color: COLORS.safe }} />
+          <span className="text-[12.5px] text-[#c3cbd8]">No active disruption predictions affecting this shipment's assigned corridor.</span>
+        </Panel>
+      )}
+    </div>
+  );
+}
+ 
+/* ============================== AI ANALYSIS PANEL ============================== */
+ 
+function AIAnalysisPanel({ open, onClose, disruption, env }) {
+  return (
+    <div
+      className={cls("fixed top-0 right-0 h-full w-[400px] border-l z-[70] transition-transform duration-300 overflow-y-auto", open ? "translate-x-0" : "translate-x-full")}
+      style={{ background: "#0b101a", borderColor: COLORS.border }}
+    >
+      <div className="flex items-center justify-between px-5 py-4 border-b sticky top-0" style={{ borderColor: COLORS.border, background: "#0b101a" }}>
+        <div className="flex items-center gap-2">
+          <Activity size={15} style={{ color: COLORS.route }} />
+          <span className="text-[14px] font-semibold text-white">AI Risk Analysis</span>
+        </div>
+        <button onClick={onClose} className="text-[#8a96a8] hover:text-white">
+          <X size={17} />
+        </button>
+      </div>
+ 
+      {!disruption ? (
+        <div className="p-5 text-[12.5px] text-[#8a96a8]">No active prediction to analyze. Run the disruption simulation to generate an AI risk analysis.</div>
+      ) : (
+        <div className="p-5 space-y-5">
+          <div className="grid grid-cols-2 gap-3">
+            <Panel className="p-3">
+              <div className="text-[10.5px] text-[#8a96a8] uppercase">Disruption Probability</div>
+              <div className="text-[22px] font-mono font-semibold mt-1" style={{ color: COLORS.crit }}>{disruption.probability}%</div>
+            </Panel>
+            <Panel className="p-3">
+              <div className="text-[10.5px] text-[#8a96a8] uppercase">Model Confidence</div>
+              <div className="text-[22px] font-mono font-semibold mt-1 text-white">{disruption.confidence}%</div>
+            </Panel>
+            <Panel className="p-3">
+              <div className="text-[10.5px] text-[#8a96a8] uppercase">Prediction Window</div>
+              <div className="text-[15px] font-mono font-semibold mt-1 text-white">{disruption.window}</div>
+            </Panel>
+            <Panel className="p-3">
+              <div className="text-[10.5px] text-[#8a96a8] uppercase">Severity</div>
+              <div className="mt-1.5"><SeverityBadge level={disruption.severity} size="md" /></div>
+            </Panel>
+          </div>
+ 
+          <div>
+            <div className="text-[11px] uppercase tracking-wide text-[#8a96a8] mb-3">Contributing Factors</div>
+            <div className="space-y-3">
+              {disruption.contributors.map((c) => (
+                <div key={c.label}>
+                  <div className="flex justify-between text-[12px] mb-1">
+                    <span className="text-[#c3cbd8]">{c.label}</span>
+                    <span className="font-mono text-white">{c.value}%</span>
+                  </div>
+                  <ProgressBar value={c.value} color={c.value > 75 ? COLORS.crit : c.value > 55 ? COLORS.warn : COLORS.route} />
+                </div>
+              ))}
+            </div>
+          </div>
+ 
+          <div>
+            <div className="text-[11px] uppercase tracking-wide text-[#8a96a8] mb-2">AI Explanation</div>
+            <p className="text-[12.5px] text-[#a8b2c2] leading-relaxed">
+              The current corridor is showing a combination of environmental conditions associated with previous
+              disruptions. Rainfall and soil moisture have increased significantly while slope stability has
+              deteriorated. A recent field report also indicates road-surface degradation.
+            </p>
+          </div>
+ 
+          <Panel className="p-4">
+            <div className="text-[11px] uppercase tracking-wide text-[#8a96a8] mb-1.5">Recommended Action</div>
+            <p className="text-[12.5px] text-white">Protect affected shipments and evaluate alternate corridors.</p>
+          </Panel>
+ 
+          <div className="text-[10.5px] text-[#5b6b85] pt-2 border-t" style={{ borderColor: COLORS.border }}>
+            Model output is simulated for demonstration. Production deployment would source live weather, GIS,
+            slope-sensor and historical-incident data.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+ 
+/* ============================ RISK INTELLIGENCE PAGE ============================ */
+ 
+const RISK_TREND = [
+  { t: "10:00", risk: 18 }, { t: "11:00", risk: 21 }, { t: "12:00", risk: 25 },
+  { t: "13:00", risk: 24 }, { t: "14:00", risk: 31 }, { t: "15:00", risk: 46 },
+  { t: "16:00", risk: 68 }, { t: "16:42", risk: 84 },
+];
+ 
+function RiskIntelligencePage({ env, disruption, routeStates }) {
+  const corridorRisk = ROUTES.map((r) => ({
+    name: r.name,
+    risk: r.id === "nh13" && disruption ? 84 : r.baseRisk,
+  }));
+ 
+  const envFactors = [
+    { name: "Rainfall", value: env.rainfall, icon: CloudRain },
+    { name: "Soil moisture", value: env.soilMoisture, icon: Waves },
+    { name: "Slope instability", value: env.slope, icon: Mountain },
+    { name: "Road condition", value: 100 - env.roadCondition, icon: RouteIcon },
+  ];
+ 
+  return (
+    <div className="p-6 space-y-5">
+      <div>
+        <h1 className="text-xl font-semibold text-white tracking-tight">Regional Risk Intelligence</h1>
+        <p className="text-[12.5px] text-[#8a96a8] mt-1">Environmental and infrastructure risk across monitored corridors</p>
+      </div>
+ 
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <Panel className="p-4 lg:col-span-2">
+          <div className="text-[12.5px] font-medium text-white mb-3">Regional Risk Trend</div>
+          <div className="h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={RISK_TREND}>
+                <CartesianGrid stroke="#182234" vertical={false} />
+                <XAxis dataKey="t" tick={{ fill: "#6b7890", fontSize: 10 }} axisLine={{ stroke: "#232e40" }} tickLine={false} />
+                <YAxis tick={{ fill: "#6b7890", fontSize: 10 }} axisLine={false} tickLine={false} domain={[0, 100]} />
+                <Tooltip contentStyle={{ background: "#111826", border: "1px solid #232e40", fontSize: 12 }} labelStyle={{ color: "#c3cbd8" }} />
+                <Line type="monotone" dataKey="risk" stroke={COLORS.crit} strokeWidth={2} dot={{ r: 2 }} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </Panel>
+ 
+        <Panel className="p-4">
+          <div className="text-[12.5px] font-medium text-white mb-3">Risk by Corridor</div>
+          <div className="space-y-3 mt-2">
+            {corridorRisk.map((c) => (
+              <div key={c.name}>
+                <div className="flex justify-between text-[12px] mb-1">
+                  <span className="text-[#c3cbd8]">{c.name}</span>
+                  <span className="font-mono" style={{ color: riskColor(c.risk) }}>{c.risk}%</span>
+                </div>
+                <ProgressBar value={c.risk} color={riskColor(c.risk)} />
+              </div>
+            ))}
+          </div>
+        </Panel>
+      </div>
+ 
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <Panel className="p-4 lg:col-span-2">
+          <div className="text-[12.5px] font-medium text-white mb-3">Disruption Probability \u2014 NH-13</div>
+          <div className="h-48">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={RISK_TREND}>
+                <defs>
+                  <linearGradient id="fillProb" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={COLORS.route} stopOpacity={0.5} />
+                    <stop offset="100%" stopColor={COLORS.route} stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid stroke="#182234" vertical={false} />
+                <XAxis dataKey="t" tick={{ fill: "#6b7890", fontSize: 10 }} axisLine={{ stroke: "#232e40" }} tickLine={false} />
+                <YAxis tick={{ fill: "#6b7890", fontSize: 10 }} axisLine={false} tickLine={false} />
+                <Tooltip contentStyle={{ background: "#111826", border: "1px solid #232e40", fontSize: 12 }} labelStyle={{ color: "#c3cbd8" }} />
+                <Area type="monotone" dataKey="risk" stroke={COLORS.route} fill="url(#fillProb)" strokeWidth={2} />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </Panel>
+        <Panel className="p-4">
+          <div className="text-[12.5px] font-medium text-white mb-3">Environmental Factors</div>
+          <div className="space-y-3">
+            {envFactors.map((f) => (
+              <div key={f.name} className="flex items-center gap-2.5">
+                <f.icon size={14} className="text-[#5b6b85] shrink-0" />
+                <div className="flex-1">
+                  <div className="flex justify-between text-[11.5px] mb-1">
+                    <span className="text-[#c3cbd8]">{f.name}</span>
+                    <span className="font-mono text-white">{f.value}%</span>
+                  </div>
+                  <ProgressBar value={f.value} color={f.value > 70 ? COLORS.crit : f.value > 45 ? COLORS.warn : COLORS.safe} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      </div>
+ 
+      <Panel className="p-0 overflow-hidden">
+        <div className="px-4 py-3 border-b text-[12.5px] font-medium text-white" style={{ borderColor: COLORS.border }}>Regional Risk Map</div>
+        <div className="h-72">
+          <MapView routeStates={routeStates} vehicles={VEHICLES_BASE} shipments={SHIPMENTS_BASE} layers={{}} />
+        </div>
+      </Panel>
+    </div>
+  );
+}
+ 
+/* =================================== ALERTS PAGE =================================== */
+ 
+function AlertsPage({ alerts, onOpenShipment }) {
+  const [expanded, setExpanded] = useState(null);
+  return (
+    <div className="p-6 space-y-4 max-w-4xl">
+      <div>
+        <h1 className="text-xl font-semibold text-white tracking-tight">Operational Alerts</h1>
+        <p className="text-[12.5px] text-[#8a96a8] mt-1">{alerts.length} active alert{alerts.length === 1 ? "" : "s"}</p>
+      </div>
+ 
+      <div className="space-y-3">
+        {alerts.map((a) => (
+          <Panel key={a.id} className="overflow-hidden">
+            <button onClick={() => setExpanded(expanded === a.id ? null : a.id)} className="w-full flex items-start gap-3 p-4 text-left">
+              <div className="w-9 h-9 rounded-md flex items-center justify-center shrink-0" style={{ background: a.severity === "HIGH" ? "rgba(239,68,68,0.12)" : "rgba(245,158,11,0.12)" }}>
+                {a.severity === "HIGH" ? <TriangleAlert size={16} style={{ color: COLORS.crit }} /> : <Info size={16} style={{ color: COLORS.warn }} />}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <SeverityBadge level={a.severity} />
+                  <span className="text-[13.5px] text-white font-medium">{a.title}</span>
+                </div>
+                <div className="text-[11.5px] text-[#8a96a8] mt-1">{a.location} &middot; {a.time}</div>
+              </div>
+              <ChevronDown size={15} className={cls("text-[#5b6b85] transition-transform shrink-0", expanded === a.id && "rotate-180")} />
+            </button>
+            {expanded === a.id && (
+              <div className="px-4 pb-4 pl-16 space-y-2">
+                <div className="grid grid-cols-2 gap-3 text-[12px]">
+                  <div><span className="text-[#6b7890]">Affected assets: </span><span className="text-[#c3cbd8]">{a.affected}</span></div>
+                  {a.probability && <div><span className="text-[#6b7890]">Probability: </span><span className="text-white font-mono">{a.probability}%</span></div>}
+                  {a.window && <div><span className="text-[#6b7890]">Window: </span><span className="text-[#c3cbd8]">{a.window}</span></div>}
+                </div>
+                <div className="text-[12px] text-[#a8b2c2]"><span className="text-[#6b7890]">Recommended action: </span>{a.action}</div>
+                {a.id === "AL-9001" && (
+                  <button onClick={() => onOpenShipment("MED-1842")} className="mt-2 px-3 py-1.5 rounded-md text-[12px] font-medium text-white" style={{ background: COLORS.route }}>
+                    View Affected Shipment
+                  </button>
+                )}
+              </div>
+            )}
+          </Panel>
+        ))}
+      </div>
+    </div>
+  );
+}
+ 
+/* ================================= FIELD REPORTS ================================= */
+ 
+function FieldReportsPage({ reports, setReports, verification }) {
+  const [form, setForm] = useState({ location: "", condition: "", severity: "MEDIUM", description: "" });
+  const [showForm, setShowForm] = useState(false);
+ 
+  const submit = () => {
+    if (!form.location || !form.description) return;
+    const newReport = {
+      id: `FR-${2049 + reports.length}`,
+      location: form.location,
+      condition: form.condition || "Field observation",
+      severity: form.severity,
+      description: form.description,
+      reportedBy: "Field Officer \u2013 Mobile Unit",
+      time: "Just now",
+      verified: false,
+    };
+    setReports((r) => [newReport, ...r]);
+    setForm({ location: "", condition: "", severity: "MEDIUM", description: "" });
+    setShowForm(false);
+  };
+ 
+  return (
+    <div className="p-6 space-y-5 max-w-3xl">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-xl font-semibold text-white tracking-tight">Field Reports</h1>
+          <p className="text-[12.5px] text-[#8a96a8] mt-1">Human intelligence, cross-verified against live AI risk indicators</p>
+        </div>
+        <button onClick={() => setShowForm((s) => !s)} className="px-3.5 py-2 rounded-md text-[12.5px] font-medium text-white" style={{ background: COLORS.route }}>
+          {showForm ? "Cancel" : "Submit Report"}
+        </button>
+      </div>
+ 
+      {showForm && (
+        <Panel className="p-4 space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <input placeholder="Location (e.g. NH-13 / Dirang)" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} className="bg-[#0d121b] border rounded-md px-3 py-2 text-[12.5px] text-white outline-none" style={{ borderColor: COLORS.border }} />
+            <input placeholder="Road condition" value={form.condition} onChange={(e) => setForm({ ...form, condition: e.target.value })} className="bg-[#0d121b] border rounded-md px-3 py-2 text-[12.5px] text-white outline-none" style={{ borderColor: COLORS.border }} />
+          </div>
+          <select value={form.severity} onChange={(e) => setForm({ ...form, severity: e.target.value })} className="bg-[#0d121b] border rounded-md px-3 py-2 text-[12.5px] text-white outline-none" style={{ borderColor: COLORS.border }}>
+            <option>LOW</option><option>MEDIUM</option><option>HIGH</option>
+          </select>
+          <textarea placeholder="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={3} className="w-full bg-[#0d121b] border rounded-md px-3 py-2 text-[12.5px] text-white outline-none" style={{ borderColor: COLORS.border }} />
+          <div className="flex items-center gap-2 text-[11.5px] text-[#6b7890] border rounded-md px-3 py-2 w-fit" style={{ borderColor: COLORS.border }}>
+            <Camera size={13} /> Attach image (optional)
+          </div>
+          <button onClick={submit} className="px-4 py-2 rounded-md text-[12.5px] font-medium text-white" style={{ background: COLORS.route }}>Submit Field Report</button>
+        </Panel>
+      )}
+ 
+      <div className="space-y-4">
+        {reports.map((r, i) => (
+          <Panel key={r.id} className="p-5">
+            <div className="flex items-start justify-between flex-wrap gap-2">
+              <div>
+                <div className="text-[13.5px] font-semibold text-white font-mono">Field Report #{r.id}</div>
+                <div className="text-[12px] text-[#8a96a8] mt-0.5">{r.location}</div>
+              </div>
+              <SeverityBadge level={r.severity} />
+            </div>
+            <div className="grid grid-cols-2 gap-3 mt-3 text-[12px]">
+              <div><span className="text-[#6b7890]">Condition: </span><span className="text-[#c3cbd8]">{r.condition}</span></div>
+              <div><span className="text-[#6b7890]">Reported: </span><span className="text-[#c3cbd8]">{r.time}</span></div>
+            </div>
+            <p className="text-[12.5px] text-[#a8b2c2] mt-3 italic leading-relaxed">\u201c{r.description}\u201d</p>
+            <div className="mt-3 h-28 rounded-md border flex items-center justify-center gap-2 text-[11.5px] text-[#5b6b85]" style={{ borderColor: COLORS.border, background: "#0d121b" }}>
+              <Camera size={16} /> Field imagery placeholder
+            </div>
+ 
+            {i === 0 ? (
+              <div className="mt-4 rounded-md border p-3 flex items-start gap-3" style={{ borderColor: COLORS.safe + "40", background: "rgba(34,197,94,0.05)" }}>
+                <ShieldCheck size={16} style={{ color: COLORS.safe }} className="mt-0.5 shrink-0" />
+                <div>
+                  <div className="text-[12.5px] text-white font-medium">AI Verified &middot; Confidence {verification.confidence}%</div>
+                  <div className="text-[11.5px] text-[#a8b2c2] mt-0.5">{verification.note}</div>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-4 rounded-md border p-3 flex items-center gap-2 text-[11.5px] text-[#8a96a8]" style={{ borderColor: COLORS.border }}>
+                <Loader2 size={13} className="animate-spin" /> Awaiting AI verification\u2026
+              </div>
+            )}
+          </Panel>
+        ))}
+      </div>
+    </div>
+  );
+}
+ 
+/* =================================== ANALYTICS PAGE =================================== */
+ 
+const RELIABILITY_TREND = [
+  { m: "Mar", v: 86 }, { m: "Apr", v: 88 }, { m: "May", v: 87 }, { m: "Jun", v: 90 }, { m: "Jul", v: 91 }, { m: "Aug", v: 92 },
+];
+ 
+function AnalyticsPage() {
+  return (
+    <div className="p-6 space-y-5">
+      <div>
+        <h1 className="text-xl font-semibold text-white tracking-tight">Operational Analytics</h1>
+        <p className="text-[12.5px] text-[#8a96a8] mt-1">Aggregate performance across the monitored logistics network</p>
+      </div>
+ 
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
+        <KpiCard label="Route Reliability" value="92%" trend="+1.2% vs last month" trendUp={false} accent={COLORS.safe} icon={ShieldCheck} />
+        <KpiCard label="Average Delay" value="31 min" trend="-4 min vs last month" trendUp={false} accent={COLORS.route} icon={Clock} />
+        <KpiCard label="Disruptions Avoided" value="42" trend="+6 this quarter" trendUp={false} accent={COLORS.warn} icon={ShieldAlert} />
+        <KpiCard label="Critical Shipments Protected" value="38" trend="+3 this quarter" trendUp={false} accent={COLORS.route} icon={Package} />
+        <KpiCard label="Average Risk Reduction" value="61%" trend="Stable" trendUp={false} accent={COLORS.safe} icon={Gauge} />
+      </div>
+ 
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Panel className="p-4">
+          <div className="text-[12.5px] font-medium text-white mb-3">Route Reliability Trend</div>
+          <div className="h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={RELIABILITY_TREND}>
+                <CartesianGrid stroke="#182234" vertical={false} />
+                <XAxis dataKey="m" tick={{ fill: "#6b7890", fontSize: 10 }} axisLine={{ stroke: "#232e40" }} tickLine={false} />
+                <YAxis tick={{ fill: "#6b7890", fontSize: 10 }} axisLine={false} tickLine={false} domain={[70, 100]} />
+                <Tooltip contentStyle={{ background: "#111826", border: "1px solid #232e40", fontSize: 12 }} labelStyle={{ color: "#c3cbd8" }} />
+                <Line type="monotone" dataKey="v" stroke={COLORS.safe} strokeWidth={2} dot={{ r: 2 }} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </Panel>
+        <Panel className="p-4">
+          <div className="text-[12.5px] font-medium text-white mb-3">Disruptions Avoided by Month</div>
+          <div className="h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={[{ m: "Mar", v: 5 }, { m: "Apr", v: 7 }, { m: "May", v: 6 }, { m: "Jun", v: 8 }, { m: "Jul", v: 9 }, { m: "Aug", v: 7 }]}>
+                <CartesianGrid stroke="#182234" vertical={false} />
+                <XAxis dataKey="m" tick={{ fill: "#6b7890", fontSize: 10 }} axisLine={{ stroke: "#232e40" }} tickLine={false} />
+                <YAxis tick={{ fill: "#6b7890", fontSize: 10 }} axisLine={false} tickLine={false} />
+                <Tooltip contentStyle={{ background: "#111826", border: "1px solid #232e40", fontSize: 12 }} labelStyle={{ color: "#c3cbd8" }} />
+                <Bar dataKey="v" fill={COLORS.route} radius={[3, 3, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </Panel>
+      </div>
+    </div>
+  );
+}
+ 
